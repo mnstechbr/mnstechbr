@@ -78,30 +78,40 @@ def _get(url: str, dados: bytes | None = None) -> bytes:
 
 
 def calendario() -> list[tuple[dt.date, int]]:
-    """Lista (dia, contribuições) do último ano."""
+    """Lista (dia, contribuições) do último ano.
+
+    Lê a página pública do perfil, que conta também as contribuições em projetos
+    privados (a API com o token do Actions só enxerga as públicas). Se a página
+    mudar de formato, usa a API como reserva.
+    """
+    try:
+        html = _get(f"https://github.com/users/{USUARIO}/contributions").decode()
+        ids = {}
+        for td in re.findall(r"<td[^>]*data-date=[^>]*>", html):
+            data = re.search(r'data-date="(\d{4}-\d\d-\d\d)"', td)
+            id_ = re.search(r'id="([^"]+)"', td)
+            if data and id_:
+                ids[id_.group(1)] = data.group(1)
+        dicas = dict(re.findall(r'<tool-tip[^>]*for="([^"]+)"[^>]*>([^<]*)</tool-tip>', html))
+        dias = []
+        for id_, data in ids.items():
+            m = re.match(r"(\d[\d,]*)", dicas.get(id_, "").strip())
+            dias.append((dt.date.fromisoformat(data), int(m.group(1).replace(",", "")) if m else 0))
+        dias.sort()
+        if len(dias) > 300 and any(c for _, c in dias):
+            print(f"calendário via página pública: {sum(c for _, c in dias)} contribuições")
+            return dias
+        print("página pública sem dados reconhecíveis")
+    except Exception as e:  # noqa: BLE001
+        print("página pública falhou:", e)
     consulta = {"query": """query($u:String!){user(login:$u){contributionsCollection{
         contributionCalendar{weeks{contributionDays{date contributionCount}}}}}}""",
                 "variables": {"u": USUARIO}}
-    try:
-        r = json.loads(_get("https://api.github.com/graphql", json.dumps(consulta).encode()))
-        semanas = r["data"]["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
-        dias = [(dt.date.fromisoformat(d["date"]), d["contributionCount"])
-                for s in semanas for d in s["contributionDays"]]
-        if dias:
-            print(f"calendário via GraphQL: {sum(c for _, c in dias)} contribuições")
-            return dias
-    except Exception as e:  # noqa: BLE001
-        print("GraphQL falhou, lendo a página pública:", e)
-    html = _get(f"https://github.com/users/{USUARIO}/contributions").decode()
-    ids = dict(re.findall(r'data-date="(\d{4}-\d\d-\d\d)"[^>]*id="([^"]+)"', html))
-    ids.update({v: k for k, v in re.findall(r'id="([^"]+)"[^>]*data-date="(\d{4}-\d\d-\d\d)"', html)})
-    dicas = dict(re.findall(r'<tool-tip[^>]*for="([^"]+)"[^>]*>([^<]*)</tool-tip>', html))
-    dias = []
-    for data, id_ in ids.items():
-        m = re.match(r"(\d+)", dicas.get(id_, ""))
-        dias.append((dt.date.fromisoformat(data), int(m.group(1)) if m else 0))
-    dias.sort()
-    print(f"calendário via página: {sum(c for _, c in dias)} contribuições")
+    r = json.loads(_get("https://api.github.com/graphql", json.dumps(consulta).encode()))
+    semanas = r["data"]["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
+    dias = [(dt.date.fromisoformat(d["date"]), d["contributionCount"])
+            for s in semanas for d in s["contributionDays"]]
+    print(f"calendário via GraphQL (só públicas): {sum(c for _, c in dias)} contribuições")
     return dias
 
 
